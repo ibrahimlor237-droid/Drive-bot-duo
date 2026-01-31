@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Cute Bot Control Center</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    body{margin:0;font-family:Arial;background:#0f172a;color:#e5e7eb}
+    header{padding:14px;background:#020617;text-align:center;font-size:1.4rem;font-weight:bold}
+    main{display:grid;grid-template-columns:1fr 360px;gap:16px;padding:16px}
+    canvas{background:#020617;border:2px solid #38bdf8;border-radius:12px;touch-action:none}
+    .panel{background:#020617;border-radius:12px;padding:12px;box-shadow:0 10px 20px rgba(0,0,0,.4)}
+    button,input,select{width:100%;padding:10px;margin-top:8px;border:none;border-radius:8px;font-weight:bold}
+    button{background:#38bdf8;cursor:pointer}
+    button:hover{background:#0ea5e9}
+    textarea{width:100%;height:120px;margin-top:8px;background:#020617;color:#e5e7eb;border:1px solid #334155;border-radius:8px;padding:8px;font-size:.8rem}
+    .hint{font-size:.75rem;opacity:.85}
+  </style>
+</head>
+<body>
+<header>😈🤖✨ Cute Bot Live Navigation Dashboard</header>
+<main>
+  <canvas id="map" width="800" height="500"></canvas>
+  <div class="panel">
+    <b>1️⃣ Scan area with phone camera</b>
+    <button onclick="startCamera()">📷 Start Camera</button>
+    <button onclick="captureFrame()">📸 Capture Map</button>
+    <video id="camera" autoplay playsinline style="width:100%;margin-top:8px;border-radius:10px;display:none"></video>
+
+    <b>2️⃣ Scaling</b>
+    <div class="hint">Pixels per meter</div>
+    <input id="scale" type="number" value="100">
+
+    <b>3️⃣ Bluetooth</b>
+    <button onclick="connectBluetooth()">Connect micro:bit</button>
+
+    <b>4️⃣ Path Control</b>
+    <button onclick="sendPath()">▶ Send Path</button>
+    <button onclick="sendHome()">⏮ Return to Start</button>
+
+    <b>5️⃣ Maps</b>
+    <input id="mapName" placeholder="Map name">
+    <button onclick="saveMap()">💾 Save Map</button>
+    <select id="mapList" onchange="loadMap()"></select>
+
+    <b>Live Robot Data</b>
+    <textarea id="output"></textarea>
+  </div>
+</main>
+
+<script>
+const canvas = document.getElementById('map')
+const ctx = canvas.getContext('2d')
+let bgImage = null
+let points = []
+let drawing = false
+let obstacles = []
+let txChar = null, rxChar = null
+
+// Robot state
+let robot = { x: 400, y: 250, heading: 0 }
+
+// ---------- CAMERA ----------
+const video = document.getElementById('camera')
+let stream = null
+
+async function startCamera() {
+  if (!location.protocol.startsWith('https') && location.hostname !== 'localhost') {
+    alert('Camera requires HTTPS or localhost')
+    return
+  }
+  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+  video.srcObject = stream
+  video.style.display = 'block'
+  await video.play()
+}
+
+function captureFrame() {
+  if (!video) return
+  const img = new Image()
+  img.onload = () => { bgImage = img; redraw() }
+  const temp = document.createElement('canvas')
+  temp.width = canvas.width
+  temp.height = canvas.height
+  temp.getContext('2d').drawImage(video, 0, 0, temp.width, temp.height)
+  img.src = temp.toDataURL('image/png')
+
+  if (stream) stream.getTracks().forEach(t => t.stop())
+  video.style.display = 'none'
+}
+
+// ---------- DRAWING ----------
+canvas.addEventListener('pointerdown', e => { drawing = true; points = []; addPoint(e) })
+canvas.addEventListener('pointermove', e => drawing && addPoint(e))
+canvas.addEventListener('pointerup', () => drawing = false)
+
+canvas.addEventListener('contextmenu', e => {
+  e.preventDefault()
+  const r = canvas.getBoundingClientRect()
+  obstacles.push({ x: e.clientX - r.left, y: e.clientY - r.top })
+  redraw()
+})
+
+function addPoint(e) {
+  const r = canvas.getBoundingClientRect()
+  points.push({ x: e.clientX - r.left, y: e.clientY - r.top })
+  redraw()
+}
+
+function redraw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  if (bgImage) ctx.drawImage(bgImage, 0, 0, canvas.width, canvas.height)
+
+  obstacles.forEach(o => {
+    ctx.beginPath()
+    ctx.arc(o.x, o.y, 10, 0, Math.PI * 2)
+    ctx.fillStyle = 'rgba(239,68,68,0.7)'
+    ctx.fill()
+  })
+
+  if (points.length > 1) {
+    ctx.beginPath()
+    ctx.moveTo(points[0].x, points[0].y)
+    points.forEach(p => ctx.lineTo(p.x, p.y))
+    ctx.strokeStyle = '#38bdf8'
+    ctx.lineWidth = 3
+    ctx.stroke()
+  }
+
+  ctx.beginPath()
+  ctx.arc(robot.x, robot.y, 7, 0, Math.PI * 2)
+  ctx.fillStyle = '#f43f5e'
+  ctx.fill()
+
+  ctx.beginPath()
+  ctx.moveTo(robot.x, robot.y)
+  ctx.lineTo(robot.x + Math.cos(robot.heading) * 20, robot.y + Math.sin(robot.heading) * 20)
+  ctx.strokeStyle = '#fde047'
+  ctx.lineWidth = 2
+  ctx.stroke()
+}
+
+// ---------- BLUETOOTH ----------
+async function connectBluetooth() {
+  const device = await navigator.bluetooth.requestDevice({
+    filters: [{ namePrefix: 'BBC micro:bit' }],
+    optionalServices: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e']
+  })
+  const server = await device.gatt.connect()
+  const service = await server.getPrimaryService('6e400001-b5a3-f393-e0a9-e50e24dcca9e')
+
+  txChar = await service.getCharacteristic('6e400002-b5a3-f393-e0a9-e50e24dcca9e')
+  rxChar = await service.getCharacteristic('6e400003-b5a3-f393-e0a9-e50e24dcca9e')
+
+  await rxChar.startNotifications()
+  rxChar.addEventListener('characteristicvaluechanged', handleRX)
+
+  alert('Connected & receiving live data!')
+}
+
+function handleRX(e) {
+  const txt = new TextDecoder().decode(e.target.value).trim()
+  output.value = txt
+
+  if (txt.startsWith('POS:')) {
+    const p = txt.substr(4).split(',').map(Number)
+    robot.x = p[0]
+    robot.y = p[1]
+    robot.heading = p[2] * Math.PI / 180
+    redraw()
+  }
+
+  if (txt.startsWith('OBS:')) {
+    const o = txt.substr(4).split(',').map(Number)
+    obstacles.push({ x: o[0], y: o[1] })
+    redraw()
+  }
+}
+
+async function sendCmd(cmd) {
+  const enc = new TextEncoder()
+  await txChar.writeValue(enc.encode(cmd + '\n'))
+}
+
+async function sendPath() {
+  const scaleVal = Number(scale.value)
+  if (points.length < 2) return
+
+  for (let i = 1; i < points.length; i++) {
+    const dx = points[i].x - points[i - 1].x
+    const dy = points[i].y - points[i - 1].y
+    const distM = Math.sqrt(dx * dx + dy * dy) / scaleVal
+    const angle = Math.atan2(dy, dx) * 180 / Math.PI
+
+    await sendCmd(`T:${Math.round(angle)}`)
+    await sendCmd(`F:${Math.round(distM * 100)}`)
+  }
+}
+
+async function sendHome() { await sendCmd('HOME') }
+
+function saveMap() {
+  const n = mapName.value
+  if (!n) return
+  localStorage.setItem('map_' + n, JSON.stringify(points))
+  updateMapList()
+}
+
+function loadMap() {
+  const k = mapList.value
+  if (!k) return
+  points = JSON.parse(localStorage.getItem(k))
+  redraw()
+}
+
+function updateMapList() {
+  mapList.innerHTML = ''
+  Object.keys(localStorage)
+    .filter(k => k.startsWith('map_'))
+    .forEach(k => {
+      const o = document.createElement('option')
+      o.value = k
+      o.text = k.replace('map_', '')
+      mapList.appendChild(o)
+    })
+}
+
+updateMapList()
+</script>
+</body>
+</html>
